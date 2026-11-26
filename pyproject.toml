@@ -1,0 +1,25 @@
+[project]
+name = "gentoo-chan"
+version = "0.1.0"
+description = "Local terminal coding assistant with an animated figure"
+requires-python = ">=3.12"
+dependencies = ["textual>=8", "textual-image>=0.14", "pillow>=11", "openai>=2", "httpx"]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio"]
+
+[project.scripts]
+gentoo-chan = "gentoo_chan.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["gentoo_chan"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
