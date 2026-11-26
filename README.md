@@ -3,7 +3,7 @@
 Lokaler Coding-Assistent fürs Terminal. Chat links, animierte Figur rechts. Läuft gegen ein
 lokales Modell (Qwen 3.5 9B) über eine OpenAI-kompatible API (Ollama oder llama.cpp-Server).
 
-![gentoo-chan](assets/gentoo-chan.jpg)
+![gentoo-chan](assets/gentoo-chan.png)
 
 ## Installation
 
