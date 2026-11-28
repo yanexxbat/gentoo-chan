@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from pathlib import Path
 
@@ -23,17 +24,19 @@ from .backend import ChatClient
 from .config import Config
 from . import __version__
 from .figure import Figure, KittyIcon
+from .speed import SpeedMeter
+from .models import LlamaServer, ModelEntry, all_models, find_model, resolve_backend, save_last_model, unload_ollama
 from .sprites import SpriteSet, head_icon
 from .states import State
 from .tools import ApprovalRequest, Tools
 
-READ_TOOLS = {"read_file", "list_files", "grep"}
+READ_TOOLS = {"read_file", "list_files", "grep", "gentoo_package"}
 HELP = """\
 **Befehle**
 - `/help` – diese Hilfe
 - `/clear` – Gespräch leeren
 - `/compact` – Verlauf zusammenfassen lassen (spart Kontext)
-- `/model [name]` – Modelle anzeigen oder wechseln
+- `/model [nummer|name]` – Modelle anzeigen oder wechseln (Ollama und .gguf-Dateien)
 - `/think [on|off]` – Denkmodus umschalten
 - `/quit` – beenden
 
@@ -147,7 +150,9 @@ class GentooChan(App):
     .think CollapsibleTitle:hover, .think CollapsibleTitle:focus { background: ansi_default; color: ansi_default; }
     .think Contents { padding: 0; background: ansi_default; }
     .think-body { color: #a0a0a0; text-style: italic; padding: 0 0 0 2; }
-    #meta { height: 1; padding: 0 2; text-align: right; color: #a0a0a0; }
+    #meta-row { height: 1; padding: 0 2; }
+    #speed { width: 1fr; color: #a0a0a0; }
+    #meta { width: auto; color: #a0a0a0; }
     .rule { height: 1; border-top: solid #8a8a8a; margin: 0 2; }
     #prompt-row { height: 1; margin: 0 2; }
     #prompt-glyph { width: 2; color: ansi_default; text-style: bold; }
@@ -175,6 +180,7 @@ class GentooChan(App):
         self.cfg, self.sprites, self.method, self.cell = cfg, sprites, method, cell
         self.root = root
         self.client = ChatClient(cfg.backend)
+        self.server = LlamaServer(cfg.llamacpp)
         self.tools = Tools(root, self._approve)
         self.agent = Agent(self.client, self.tools, root)
         self.turn: Worker | None = None
@@ -187,6 +193,8 @@ class GentooChan(App):
         self._turn_wrote = False
         self._turn_failed = False
         self._attempt_widgets: list = []
+        self.speed = SpeedMeter()
+        self._speed_drawn = 0.0
 
     # --- layout ------------------------------------------------------------------
     def compose(self) -> ComposeResult:
@@ -206,7 +214,9 @@ class GentooChan(App):
             else:
                 self.figure = None
         yield ApprovalPanel(id="approval")
-        yield Static(id="meta")
+        with Horizontal(id="meta-row"):
+            yield Static(id="speed")
+            yield Static(id="meta")
         yield Static(classes="rule")
         with Horizontal(id="prompt-row"):
             yield Static("❯", id="prompt-glyph")
@@ -218,17 +228,43 @@ class GentooChan(App):
         self.query_one("#prompt", Input).focus()
         self._layout_figure(self.size.width)
         self._status()
-        self.run_worker(self._prepare_backend(), group="prepare")
+        entry = resolve_backend(self.cfg, self.cfg.backend.model)
+        self.turn = self.run_worker(self._activate(entry, startup=True), exclusive=True, group="agent")
 
-    async def _prepare_backend(self) -> None:
+    async def _activate(self, entry: ModelEntry, startup: bool = False) -> bool:
+        """Load a model: Ollama directly, GGUF files through an own llama-server."""
+        ctx = self.cfg.model_context(entry.name)
         try:
-            model = await self.client.prepare()
+            if entry.backend == "llamacpp":
+                self._notice(f"Lade {entry.name} in llama-server …")
+                self.state(State.THINKING)
+                await unload_ollama(self.client.ollama_native_url)  # free the VRAM first
+                await self.server.start(entry, ctx, self.cfg.model_args(entry.name))
+                self.client.use(self.server.base_url, entry.name, ctx)
+            else:
+                self.server.stop()
+                self.client.use(self.cfg.backend.base_url, entry.name, ctx)
+            await self.client.prepare()
             self._status()
-            await self.client.warmup()
+            # load into VRAM in the background; input stays usable meanwhile
+            self.run_worker(self._warmup(), group="warmup", exclusive=True)
+            if not startup:
+                self._notice(f"Modell: {entry.label}")
+            self.state(State.IDLE)
+            return True
+        except asyncio.CancelledError:
+            self.server.stop()
+            raise
         except Exception as e:
-            self._mount(NoticeLine(RichText(
-                f"Backend {self.cfg.backend.base_url} nicht bereit: {type(e).__name__}: {e}", style="red")))
+            url = self.client.base_url
+            msg = f"Modell {entry.name} nicht bereit: {type(e).__name__}: {e}"
+            if entry.backend == "ollama" and ("localhost" in url or "127.0.0.1" in url):
+                msg += "\nLäuft Ollama?  sudo rc-service ollama start"
+            self._mount(NoticeLine(RichText(msg, style="red")))
             self._transient(State.ERROR)
+            return False
+        finally:
+            self._status()
 
     def on_resize(self, event: events.Resize) -> None:
         self._layout_figure(event.size.width)
@@ -305,7 +341,7 @@ class GentooChan(App):
         head = RichText()
         head.append("gentoo-chan", style="bold")
         head.append(f" v{__version__}\n", style="#a0a0a0")
-        head.append(f"{self.client.model} · {b.context // 1024}k Kontext · {backend} lokal\n", style="#a0a0a0")
+        head.append(f"{self.client.model} · {self.client.context // 1024}k Kontext · {backend} lokal\n", style="#a0a0a0")
         root = str(self.root)
         home = str(Path.home())
         if root.startswith(home + "/"):
@@ -315,20 +351,18 @@ class GentooChan(App):
 
         m = RichText(style="#a0a0a0")
         if used:
-            m.append(f"Kontext {used}/{b.context} · ")
+            ctx = self.client.context
+            full = used / ctx
+            m.append(f"Kontext {used}/{ctx}", style="#d7b84a" if full > 0.8 else "#a0a0a0")
+            m.append(" (/compact) · " if full > 0.8 else " · ")
         m.append("● ", style="bold" if self.agent.think else "#6a6a6a")
         m.append(f"denken {'an' if self.agent.think else 'aus'} · /think")
         meta.update(m)
 
         f = RichText(style="#a0a0a0")
-        if {"write", "shell"} <= self.always:
-            mode = "ohne Rückfragen"
-        elif "write" in self.always:
-            mode = "schreibt ohne Rückfrage"
-        elif "shell" in self.always:
-            mode = "Shell ohne Rückfrage"
-        else:
-            mode = "fragt vor Änderungen"
+        names = {"write": "Schreiben", "shell": "Shell", "web": "Web"}
+        free = [names[k] for k in ("write", "shell", "web") if k in self.always]
+        mode = f"ohne Rückfrage: {', '.join(free)}" if free else "fragt vor Änderungen und Web"
         f.append("▸▸ ", style="#d7b84a")
         f.append(mode, style="#d7b84a")
         f.append(" (j/n/i)" if not self.always else "")
@@ -350,14 +384,16 @@ class GentooChan(App):
         text = event.value.strip()
         if not text:
             return
+        if text.startswith("/"):
+            event.input.value = ""
+            self._activity()
+            await self._command(text)
+            return
         if self.busy:
             self._notice("Läuft noch. Strg+C zum Abbrechen.")
             return
         event.input.value = ""
         self._activity()
-        if text.startswith("/"):
-            await self._command(text)
-            return
         self._mount(UserMsg(f"› {text}"))
         self.log_view.scroll_end(animate=False)
         self._turn_wrote = self._turn_failed = False
@@ -367,6 +403,8 @@ class GentooChan(App):
         try:
             await self.agent.run(text, self._on_event)
         except asyncio.CancelledError:
+            if self.speed.active:
+                self._speed_finish(discarded=True)
             await self._end_stream()
             self.tools.kill_shell()
             line = getattr(self, "_tool_line", None)
@@ -379,7 +417,18 @@ class GentooChan(App):
         except Exception as e:  # backend down, HTTP errors, ...
             await self._end_stream()
             self._drop_dangling()
-            self._mount(NoticeLine(RichText(f"Fehler: {type(e).__name__}: {e}", style="red")))
+            text = str(e)
+            m = re.search(r"request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)", text)
+            if m or "context length" in text.lower() or "context size" in text.lower():
+                # the unanswered question stays out of the history, so /compact works on the rest
+                if self.agent.messages and self.agent.messages[-1]["role"] == "user":
+                    self.agent.messages.pop()
+                size = f" ({m.group(1)} von {m.group(2)} Tokens)" if m else ""
+                msg = (f"Kontext voll{size}. /compact fasst den Verlauf zusammen, /clear leert ihn. "
+                       "Danach die Frage nochmal stellen.")
+            else:
+                msg = f"Fehler: {type(e).__name__}: {e}"
+            self._mount(NoticeLine(RichText(msg, style="red")))
             self._transient(State.ERROR)
         finally:
             self._status()
@@ -404,7 +453,12 @@ class GentooChan(App):
                 msgs.append({"role": "tool", "tool_call_id": tc["id"], "content": "Abgebrochen vom Benutzer."})
 
     async def _on_event(self, ev: A.AgentEvent) -> None:
+        if isinstance(ev, (A.Thinking, A.Text)):
+            self._speed_chunk()
+        elif self.speed.active and isinstance(ev, (A.StepStart, A.ToolStart, A.TurnDone, A.TurnError, A.Discard)):
+            self._speed_finish(discarded=isinstance(ev, A.Discard))
         if isinstance(ev, A.StepStart):
+            self.speed.start()
             await self._end_stream()
             self._attempt_widgets = []
             self.state(State.THINKING)
@@ -469,16 +523,43 @@ class GentooChan(App):
             self._transient(State.ERROR)
         self._status()
 
+    # --- generation speed ---------------------------------------------------------
+    def _speed_chunk(self) -> None:
+        if not self.speed.active:
+            self.speed.start()
+        self.speed.chunk()
+        now = time.monotonic()
+        if now - self._speed_drawn >= 0.25:
+            self._speed_drawn = now
+            rate = self.speed.live()
+            if rate:
+                self._speed_show(RichText(f"… {rate:.0f} tok/s", style="#a0a0a0"))
+
+    def _speed_finish(self, discarded: bool = False) -> None:
+        usage = {} if discarded else self.agent.step_usage
+        rate, n = self.speed.finish(usage.get("completion_tokens"))
+        if rate:
+            self._speed_show(RichText(f"{rate:.1f} tok/s · {n} Tokens", style="#a0a0a0"))
+
+    def _speed_show(self, text: RichText) -> None:
+        try:
+            self.query_one("#speed", Static).update(text)
+        except NoMatches:
+            pass
+
     # --- approval ----------------------------------------------------------------
     async def _approve(self, req: ApprovalRequest) -> bool:
-        working = State.RUNNING if req.kind == "shell" else State.WRITING
-        if req.kind in self.always:
+        working = {"shell": State.RUNNING, "write": State.WRITING}.get(req.kind, State.READING)
+        # after web content in this turn, "always" no longer covers write/shell (prompt injection)
+        guarded = self.tools.tainted and req.kind in ("write", "shell")
+        if req.kind in self.always and not guarded:
             self.state(working)
             return True
         self.last_approval = req
         panel = self.query_one(ApprovalPanel)
-        label = "Befehl ausführen?" if req.kind == "shell" else "Datei ändern?"
-        self.query_one("#approval-title", Static).update(f"{label}  {req.title}")
+        label = {"shell": "Befehl ausführen?", "write": "Datei ändern?", "web": "Ins Internet?"}[req.kind]
+        note = "  (Webinhalt in diesem Zug: Rückfrage trotz »immer«)" if guarded and req.kind in self.always else ""
+        self.query_one("#approval-title", Static).update(f"{label}  {req.title}{note}")
         diff = self.query_one("#approval-diff", Static)
         if req.diff:
             diff.update(Syntax(req.diff, "diff", theme="ansi_dark", word_wrap=True))
@@ -539,6 +620,10 @@ class GentooChan(App):
     async def _command(self, line: str) -> None:
         cmd, _, arg = line.partition(" ")
         arg = arg.strip()
+        blocking = cmd in ("/clear", "/compact") or (cmd == "/model" and arg)
+        if blocking and self.busy:
+            self._notice(f"{cmd} geht gerade nicht, es läuft noch etwas. Strg+C bricht ab.")
+            return
         if cmd == "/help":
             self._mount(Markdown(HELP))
         elif cmd == "/clear":
@@ -580,23 +665,33 @@ class GentooChan(App):
         finally:
             self._status()
 
-    async def _model(self, name: str) -> None:
+    async def _warmup(self) -> None:
         try:
-            models = await self.client.list_models()
-        except Exception as e:
-            self._mount(NoticeLine(RichText(f"Backend nicht erreichbar: {e}", style="red")))
+            await self.client.warmup()
+        except Exception:
+            pass  # the first real request reports problems
+
+    async def _model(self, query: str) -> None:
+        entries = await all_models(self.cfg, self.client.ollama_native_url)
+        if not entries:
+            self._notice("Keine Modelle gefunden (Ollama aus? Keine .gguf in "
+                         f"{self.cfg.llamacpp.models_dir}?)")
             return
-        if not name:
-            lines = [f"{'→' if m == self.client.model else ' '} {m}" for m in models]
-            self._notice("Modelle:\n" + "\n".join(lines))
+        if not query:
+            current = self.client.requested
+            lines = [f"{'→' if e.name == current else ' '} {i}  {e.label}" for i, e in enumerate(entries, 1)]
+            self._notice("Modelle (wechseln mit /model <nummer>):\n" + "\n".join(lines))
             return
-        if name not in models:
-            self._notice(f"Modell {name} nicht gefunden.")
+        entry = find_model(entries, query)
+        if entry is None:
+            self._notice(f"Modell {query!r} nicht gefunden oder nicht eindeutig. /model zeigt alle.")
             return
-        self.cfg.backend.model = name
-        try:
-            used = await self.client.prepare()
-        except Exception as e:
-            self._mount(NoticeLine(RichText(f"Modellwechsel fehlgeschlagen: {e}", style="red")))
+        if entry.name == self.client.requested:
+            self._notice(f"{entry.name} ist schon aktiv.")
             return
-        self._notice(f"Modell: {used}")
+        self.turn = self.run_worker(self._switch(entry), exclusive=True, group="agent")
+
+    async def _switch(self, entry: ModelEntry) -> None:
+        if await self._activate(entry):
+            self.cfg.backend.model = entry.name
+            save_last_model(entry.name)

@@ -46,13 +46,30 @@ Event = ThinkDelta | TextDelta | ToolCallStart | Done
 class ChatClient:
     def __init__(self, cfg: BackendConfig) -> None:
         self.cfg = cfg
-        self.model = cfg.model
+        self.base_url = cfg.base_url  # current endpoint; cfg.base_url stays the Ollama URL
+        self.requested = cfg.model  # model name as chosen by the user
+        self.model = cfg.model  # name actually sent (Ollama: derived -ctxNk model)
+        self.context = cfg.context  # context length of the current model
+        self._make_client()
+
+    def _make_client(self) -> None:
         self.client = AsyncOpenAI(
-            base_url=cfg.base_url,
-            api_key=cfg.api_key or "none",
+            base_url=self.base_url,
+            api_key=self.cfg.api_key or "none",
             timeout=httpx.Timeout(600.0, connect=5.0),
             max_retries=0,
         )
+
+    def use(self, base_url: str, model: str, context: int | None = None) -> None:
+        """Switch endpoint and model (call prepare() afterwards)."""
+        self.base_url, self.requested, self.model = base_url, model, model
+        self.context = context or self.cfg.context
+        self._make_client()
+
+    @property
+    def ollama_native_url(self) -> str:
+        url = self.cfg.base_url.rstrip("/")
+        return url[:-3] if url.endswith("/v1") else url
 
     def _thinking_params(self, think: bool) -> tuple[dict, dict]:
         """Returns (kwargs, extra_body) that switch thinking on or off."""
@@ -64,11 +81,11 @@ class ChatClient:
 
     @property
     def is_ollama(self) -> bool:
-        return ":11434" in self.cfg.base_url or "ollama" in self.cfg.base_url
+        return ":11434" in self.base_url or "ollama" in self.base_url
 
     @property
     def native_url(self) -> str:
-        url = self.cfg.base_url.rstrip("/")
+        url = self.base_url.rstrip("/")
         return url[:-3] if url.endswith("/v1") else url
 
     async def prepare(self) -> str:
@@ -78,20 +95,20 @@ class ChatClient:
         is created once (e.g. qwen3.5:9b-ctx32k). llama.cpp takes the context at server start.
         Returns the model name that will be used.
         """
-        self.model = self.cfg.model
+        self.model = self.requested
         if not self.is_ollama:
             return self.model
-        base = re.sub(r"-ctx\d+k$", "", self.cfg.model)
-        derived = f"{base}-ctx{self.cfg.context // 1024}k"
+        base = re.sub(r"-ctx\d+k$", "", self.requested)
+        derived = f"{base}-ctx{self.context // 1024}k"
         async with httpx.AsyncClient(base_url=self.native_url, timeout=60) as http:
             r = await http.post("/api/show", json={"model": derived})
-            if r.status_code == 200 and f"num_ctx {self.cfg.context}" in " ".join(
+            if r.status_code == 200 and f"num_ctx {self.context}" in " ".join(
                     (r.json().get("parameters") or "").split()):
                 self.model = derived
                 return derived
             r = await http.post("/api/create", json={
                 "model": derived, "from": base,
-                "parameters": {"num_ctx": self.cfg.context}, "stream": False,
+                "parameters": {"num_ctx": self.context}, "stream": False,
             })
             r.raise_for_status()
         self.model = derived
@@ -104,6 +121,17 @@ class ChatClient:
             model=self.model, messages=[{"role": "user", "content": "ok"}],
             max_tokens=1, extra_body=extra_body, **think_kwargs,
         )
+
+    def unload_sync(self) -> bool:
+        """Free the VRAM right away (Ollama only). Returns True if the server confirmed."""
+        if not self.is_ollama:
+            return False
+        try:
+            r = httpx.post(f"{self.native_url}/api/generate",
+                           json={"model": self.model, "keep_alive": 0}, timeout=5)
+            return r.status_code == 200
+        except httpx.HTTPError:
+            return False
 
     async def list_models(self) -> list[str]:
         models = await self.client.models.list()

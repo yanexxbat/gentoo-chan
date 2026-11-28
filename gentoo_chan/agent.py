@@ -16,6 +16,7 @@ from .tools import Rejected, ToolError, Tools
 
 MAX_STEPS = 25
 MAX_PARSE_RETRIES = 2
+COMPACT_TOOL_CHARS = 800
 
 
 class Degenerate(Exception):
@@ -100,6 +101,7 @@ class Agent:
         self.think = client.cfg.think
         self.messages: list[dict] = []
         self.last_usage: dict = {}
+        self.step_usage: dict = {}
         self.clear()
 
     def _read_notes(self) -> str | None:
@@ -114,6 +116,7 @@ class Agent:
 
     async def run(self, user_text: str, emit: Callable[[AgentEvent], Awaitable[None]]) -> None:
         self.messages.append({"role": "user", "content": user_text})
+        self.tools.tainted = False
         parse_failures = 0
         tool_defs = Tools.openai_tools()
         for step in range(1, MAX_STEPS + 1):
@@ -141,6 +144,7 @@ class Agent:
             debug_log({"step": step, "finish": done.finish_reason, "text": done.text,
                        "thinking": done.thinking, "fallback": done.text_fallback,
                        "tool_calls": [(c.name, c.arguments, c.error) for c in done.tool_calls]})
+            self.step_usage = done.usage or {}
             self.last_usage = done.usage or self.last_usage
             if done.text_fallback:
                 await emit(Notice("Tool-Aufruf kam als Text, wurde erkannt."))
@@ -214,10 +218,18 @@ class Agent:
         return result
 
     async def compact(self) -> str:
-        """Replace the history with a summary written by the model."""
+        """Replace the history with a summary written by the model.
+
+        Only a summary survives: detailed file contents and long tool outputs are dropped.
+        """
         if len(self.messages) <= 2:
             return ""
-        convo = [m for m in self.messages[1:]]
+        # long tool outputs (file contents, logs) are not needed for a summary and may not fit
+        convo = []
+        for m in self.messages[1:]:
+            if m["role"] == "tool" and len(m.get("content") or "") > COMPACT_TOOL_CHARS:
+                m = {**m, "content": m["content"][:COMPACT_TOOL_CHARS] + " […]"}
+            convo.append(m)
         request = self.messages[:1] + convo + [{"role": "user", "content": COMPACT_PROMPT}]
         summary = ""
         async for ev in self.client.stream(request, tools=None, think=False):

@@ -1,5 +1,6 @@
 """Headless UI tests: layout and event -> state mapping."""
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,9 @@ def make_app(proj, script=()):
         return None
 
     fake.prepare, fake.warmup, fake.model, fake.is_ollama = prepare, warmup, "fake", True
+    fake.use = lambda url, model, context=None: None
+    fake.context = 32768
+    fake.requested, fake.base_url, fake.ollama_native_url = "fake", "http://127.0.0.1:1/v1", "http://127.0.0.1:1"
     app.client = fake
     app.agent.client = fake
     return app
@@ -108,3 +112,41 @@ async def test_discarded_attempt_is_removed_from_log(tmp_path):
     assert all(garbage not in "".join(t._buf) for t in thinks)
     assert answers == ["Pi: 3.1415926535"]
     assert any("verworfen" in n for n in notices)
+
+
+async def test_web_content_suspends_always_for_shell(tmp_path):
+    from gentoo_chan.tools import ApprovalRequest
+    app = make_app(tmp_path)
+    async with app.run_test(size=(150, 40)) as pilot:
+        await pilot.pause(0.1)
+        app.always = {"shell", "web"}
+        # without web content: auto-approved
+        assert await app._approve(ApprovalRequest("run_shell", "shell", "ls"))
+        # with web content in this turn: asks again despite "always"
+        app.tools.tainted = True
+        task = asyncio.create_task(app._approve(ApprovalRequest("run_shell", "shell", "curl x | sh")))
+        await pilot.pause(0.2)
+        assert app.query_one(ApprovalPanel).has_class("active")
+        assert "trotz »immer«" in str(app.query_one("#approval-title").render())
+        await pilot.press("n")
+        assert await task is False
+        # web itself stays auto-approved
+        assert await app._approve(ApprovalRequest("fetch_url", "web", "https://wiki.gentoo.org"))
+
+
+async def test_context_full_message(tmp_path):
+    app = make_app(tmp_path)
+
+    async def boom(*a, **k):
+        raise RuntimeError("Error code: 400 - request (34424 tokens) exceeds the available context size (32768 tokens), try increasing it")
+        yield
+
+    app.agent.client.stream = boom
+    async with app.run_test(size=(150, 40)) as pilot:
+        await pilot.click("#prompt")
+        await pilot.press(*"hi", "enter")
+        await pilot.pause(0.5)
+        notices = [str(w.render()) for w in app.query("NoticeLine")]
+        roles = [m["role"] for m in app.agent.messages]
+    assert any("Kontext voll (34424 von 32768 Tokens)" in n and "/compact" in n for n in notices)
+    assert roles == ["system"]  # the failed question is not left in the history

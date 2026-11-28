@@ -165,3 +165,25 @@ async def test_runaway_twice_gives_up(proj):
     ag, client, events = await run(proj, [D(text="3." + DIGITS), D(text="3." + DIGITS)])
     assert isinstance(events[-1], A.TurnError) and "Schleife" in events[-1].message
     assert len(client.calls) == 2
+
+
+async def test_compact_shortens_long_tool_output(proj):
+    client = FakeClient([D(calls=[ToolCall("read_file", {"path": "a.py"})]), D(text="ok"), D(text="- Zusammenfassung")])
+    (proj / "a.py").write_text("x = 1\n" * 5000)  # ~30k characters
+    ag = Agent(client, Tools(proj, Approver()), proj)
+
+    async def emit(ev):
+        pass
+
+    await ag.run("lies a.py", emit)
+    seen = {}
+    orig = client.stream
+
+    async def spy(messages, tools=None, think=None):
+        seen["tool"] = [m["content"] for m in messages if m["role"] == "tool"]
+        async for ev in orig(messages, tools, think):
+            yield ev
+
+    client.stream = spy
+    await ag.compact()
+    assert all(len(c) <= A.COMPACT_TOOL_CHARS + 10 for c in seen["tool"])

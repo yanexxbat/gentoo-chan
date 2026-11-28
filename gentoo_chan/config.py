@@ -34,9 +34,26 @@ class UIConfig:
 
 
 @dataclass
+class LlamaCppConfig:
+    server: str = "llama-server"
+    models_dir: str = "~/.local/share/gentoo-chan/models"  # *.gguf here show up in /model
+    # applied to every GGUF model; per-model extras go into [models."<name>"] args = [...]
+    args: list = field(default_factory=lambda: ["-ngl", "999", "-fa", "on"])
+
+
+@dataclass
 class Config:
     backend: BackendConfig = field(default_factory=BackendConfig)
     ui: UIConfig = field(default_factory=UIConfig)
+    llamacpp: LlamaCppConfig = field(default_factory=LlamaCppConfig)
+    models: dict = field(default_factory=dict)  # name -> {"args": [...]}
+
+    def model_args(self, name: str) -> list[str]:
+        return [str(a) for a in self.models.get(name, {}).get("args", [])]
+
+    def model_context(self, name: str) -> int:
+        """Per-model context length ([models."<name>"] context = N), else [backend] context."""
+        return int(self.models.get(name, {}).get("context", self.backend.context))
 
 
 def _apply(obj, data: dict) -> None:
@@ -53,6 +70,8 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
             data = tomllib.load(f)
         _apply(cfg.backend, data.get("backend", {}))
         _apply(cfg.ui, data.get("ui", {}))
+        _apply(cfg.llamacpp, data.get("llamacpp", {}))
+        cfg.models.update(data.get("models", {}))
     env = {
         "GENTOO_CHAN_URL": ("backend", "base_url"),
         "GENTOO_CHAN_MODEL": ("backend", "model"),

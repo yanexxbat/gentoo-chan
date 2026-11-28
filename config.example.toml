@@ -17,3 +17,13 @@ hide_below = 80          # hide the figure below this many columns
 min_hold = 0.6           # seconds every state stays visible at least
 sleep_after = 180        # seconds without activity until "sleeping"
 # assets = "/path/to/assets"
+
+[llamacpp]
+server = "llama-server"
+models_dir = "~/.local/share/gentoo-chan/models"   # every *.gguf here shows up in /model
+args = ["-ngl", "999", "-fa", "on"]                  # for every GGUF model
+
+# extra llama-server arguments per model (name = file name without .gguf)
+# [models."Qwen3.6-35B-A3B-UD-Q4_K_M"]
+# context = 65536                                    # per-model context, overrides [backend] context
+# args = ["--n-cpu-moe", "28"]                       # MoE: expert weights of N layers stay in RAM
