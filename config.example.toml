@@ -16,7 +16,8 @@ figure_width = 38        # percent of the terminal width
 hide_below = 80          # hide the figure below this many columns
 min_hold = 0.6           # seconds every state stays visible at least
 sleep_after = 180        # seconds without activity until "sleeping"
-# assets = "/path/to/assets"
+character = "gentoo-chan" # folder in assets/characters/: gentoo-chan | windows-chan (or -c NAME)
+# assets = "/path/to/sprites"   # other sprite folder, overrides the character's sprites
 
 [llamacpp]
 server = "llama-server"

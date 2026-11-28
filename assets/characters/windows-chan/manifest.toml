@@ -1,0 +1,31 @@
+# Animation settings per state. Frames: <state>/*.png next to this file, sorted by file name.
+# fps  : frames per second
+# loop : true = repeat, false = play once and stay on the last frame
+# hold : (non-looping only) seconds to stay on the last frame before returning to idle
+# Missing states use the idle frames and the idle settings.
+
+[default]
+fps = 6
+loop = true
+
+[thinking]
+fps = 8
+
+[talking]
+fps = 10
+
+[running]
+fps = 8
+
+[success]
+fps = 8
+loop = false
+hold = 1.2
+
+[error]
+fps = 8
+loop = false
+hold = 2.0
+
+[sleeping]
+fps = 2

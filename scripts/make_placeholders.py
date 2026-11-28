@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Generate plain placeholder sprites: assets/<state>/NN.png (512x768 RGBA, transparent)."""
+"""Generate plain placeholder sprites: <dir>/<state>/NN.png (512x768 RGBA, transparent).
+
+usage: make_placeholders.py [DIR]   (default: assets/characters/placeholder)
+"""
 
 import math
 import sys
@@ -38,7 +41,7 @@ def frame(state: str, i: int, n: int) -> Image.Image:
 
 
 def main() -> None:
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "assets"
+    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "assets" / "characters" / "placeholder"
     for state in ALL_STATES:
         out = root / state
         out.mkdir(parents=True, exist_ok=True)

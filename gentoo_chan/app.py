@@ -21,6 +21,7 @@ from textual.worker import Worker, WorkerState
 from . import agent as A
 from .agent import Agent
 from .backend import ChatClient
+from .characters import Character
 from .config import Config
 from . import __version__
 from .figure import Figure, KittyIcon
@@ -28,6 +29,7 @@ from .speed import SpeedMeter
 from .models import LlamaServer, ModelEntry, all_models, find_model, resolve_backend, save_last_model, unload_ollama
 from .sprites import SpriteSet, head_icon
 from .states import State
+from .prompts import GENTOO_PERSONA
 from .tools import ApprovalRequest, Tools
 
 READ_TOOLS = {"read_file", "list_files", "grep", "gentoo_package"}
@@ -174,15 +176,17 @@ class GentooChan(App):
     ]
 
     def __init__(self, cfg: Config, sprites: SpriteSet | None, method: str, cell: tuple[int, int],
-                 root: Path) -> None:
+                 root: Path, character: Character | None = None) -> None:
         super().__init__(ansi_color=True)
+        self.character = character or Character("gentoo-chan", Path(), GENTOO_PERSONA)
+        self.title = self.character.name
         self.theme = "ansi-dark"  # terminal colours, transparent background
         self.cfg, self.sprites, self.method, self.cell = cfg, sprites, method, cell
         self.root = root
         self.client = ChatClient(cfg.backend)
         self.server = LlamaServer(cfg.llamacpp)
         self.tools = Tools(root, self._approve)
-        self.agent = Agent(self.client, self.tools, root)
+        self.agent = Agent(self.client, self.tools, root, self.character.name, self.character.persona)
         self.turn: Worker | None = None
         self.always: set[str] = set()
         self._approval: asyncio.Future[bool] | None = None
@@ -220,7 +224,7 @@ class GentooChan(App):
         yield Static(classes="rule")
         with Horizontal(id="prompt-row"):
             yield Static("❯", id="prompt-glyph")
-            yield Input(placeholder="Frag gentoo-chan …  (/help)", id="prompt")
+            yield Input(placeholder=f"Frag {self.character.name} …  (/help)", id="prompt")
         yield Static(classes="rule")
         yield Static(id="footer")
 
@@ -339,7 +343,7 @@ class GentooChan(App):
         backend = "Ollama" if self.client.is_ollama else "llama.cpp"
         notes = " · GENTOO.md geladen" if self.agent.project_notes else ""
         head = RichText()
-        head.append("gentoo-chan", style="bold")
+        head.append(self.character.name, style="bold")
         head.append(f" v{__version__}\n", style="#a0a0a0")
         head.append(f"{self.client.model} · {self.client.context // 1024}k Kontext · {backend} lokal\n", style="#a0a0a0")
         root = str(self.root)

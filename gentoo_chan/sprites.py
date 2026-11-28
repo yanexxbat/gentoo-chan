@@ -1,4 +1,4 @@
-"""Sprite loading: assets/<state>/*.png plus assets/manifest.toml."""
+"""Sprite loading: <character dir>/<state>/*.png plus <character dir>/manifest.toml."""
 
 from __future__ import annotations
 

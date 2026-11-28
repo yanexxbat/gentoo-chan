@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Cut a labelled character sheet into assets/<state>/00.png.
+"""Cut a labelled character sheet into <character dir>/<state>/00.png.
 
 Expected sheet: transparent background, one pose per state, a label pill under every pose,
 labels in reading order = STATE_ORDER. Each pose (plus nearby effect symbols) is assigned to the
 nearest label in its row. Faint background haze is removed, edges are kept. All poses keep the
 sheet's scale and are placed on one common canvas, anchored bottom-center on the body.
 
-usage: slice_sheet.py SHEET [ASSETS_DIR] [--order idle,listening,...] [--upscale 3]
+usage: slice_sheet.py SHEET [OUT_DIR] [--order idle,listening,...] [--label-color R,G,B] [--upscale 3]
+OUT_DIR defaults to the directory of SHEET (assets/characters/<name>/).
 """
 
 from __future__ import annotations
@@ -62,6 +63,76 @@ def _outline(p: tuple[int, int, int, int]) -> bool:
     return a >= 180 and 95 <= b <= 230 and b >= r + 25 and b >= g + 45 and r >= 70
 
 
+def find_outline_pills(img: Image.Image) -> list[tuple[float, float, float, float]]:
+    """Pills with a light purple outline (they may touch the feet and share their colour).
+
+    Each pill gives a thin top and bottom edge line; pair them into the stadium's bounding box.
+    """
+    w, h = img.size
+    px = img.load()
+    edge = bytearray(1 if _outline(px[i % w, i // w]) else 0 for i in range(w * h))
+    lines = [c for c in components(edge, w, h)
+             if c["n"] >= 40 and 50 <= c["box"][2] - c["box"][0] <= 130 and c["box"][3] - c["box"][1] <= 25]
+    pills = []
+    for top in sorted(lines, key=lambda c: c["box"][1]):
+        for bot in lines:
+            dy = bot["box"][3] - top["box"][1]
+            ox = min(top["box"][2], bot["box"][2]) - max(top["box"][0], bot["box"][0])
+            if bot is not top and 20 <= dy <= 45 and ox > 40 and bot["box"][1] > top["box"][1] + 10:
+                if not any(top in pr or bot in pr for pr in pills):
+                    pills.append((top, bot))
+                break
+    boxes = []
+    for top, bot in pills:
+        y0, y1 = top["box"][1], bot["box"][3]
+        r = (y1 - y0) / 2  # the edge lines stop where the round ends begin
+        boxes.append((min(top["box"][0], bot["box"][0]) - r, y0, max(top["box"][2], bot["box"][2]) + r, y1))
+    return boxes
+
+
+def find_fill_pills(img: Image.Image, ref: tuple[int, ...], tol: int = 40) -> list[tuple[int, int, int, int]]:
+    """Solid pills of one colour (`ref`, RGB) with light text on them.
+
+    Rows are scanned for long runs of the pill colour (short gaps from the letters are bridged);
+    runs stacked over 22..45 rows form one pill. Works when a pill touches the feet.
+    """
+    w, h = img.size
+    px = img.load()
+    gap, min_run, vgap = 10, 90, 6
+
+    def near(p) -> bool:
+        return p[3] >= 200 and sum(abs(a - b) for a, b in zip(p[:3], ref)) <= tol
+
+    boxes: list[list[int]] = []
+    for y in range(h):
+        runs, start, last = [], None, -gap - 1
+        for x in range(w):
+            if near(px[x, y]):
+                if start is None or x - last > gap:
+                    if start is not None:
+                        runs.append((start, last + 1))
+                    start = x
+                last = x
+        if start is not None:
+            runs.append((start, last + 1))
+        for r0, r1 in runs:
+            if r1 - r0 < min_run:
+                continue
+            for b in boxes:
+                if y - b[3] <= vgap and min(b[2], r1) - max(b[0], r0) > 0.6 * (r1 - r0):
+                    b[0], b[2], b[3] = min(b[0], r0), max(b[2], r1), y
+                    break
+            else:
+                boxes.append([r0, y, r1, y])
+    boxes = [b for b in boxes if 22 <= b[3] - b[1] + 1 <= 45]
+    if not boxes:
+        return []
+    # where a pill touches the feet its top rows merge with the shoes; all pills have the same
+    # height, so the top is taken from the bottom edge and the common height
+    height = sorted(b[3] - b[1] + 1 for b in boxes)[len(boxes) // 2]
+    return [(x0, min(y0, y1 + 1 - height), x1, y1 + 1) for x0, y0, x1, y1 in boxes]
+
+
 def upscale(files: list[Path], factor: float) -> None:
     """Real-ESRGAN anime model 4x (keeps alpha), then Lanczos down to `factor` x the original size."""
     exe = shutil.which("realesrgan-ncnn-vulkan")
@@ -86,52 +157,42 @@ def upscale(files: list[Path], factor: float) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("sheet", type=Path)
-    ap.add_argument("assets", type=Path, nargs="?", default=Path(__file__).resolve().parent.parent / "assets")
+    ap.add_argument("assets", type=Path, nargs="?", help="output directory (default: directory of SHEET)")
     ap.add_argument("--order", default=",".join(STATE_ORDER))
+    ap.add_argument("--label-color", metavar="R,G,B",
+                    help="labels are solid pills of this colour (default: pills with a light purple outline)")
     ap.add_argument("--upscale", type=float, default=0, metavar="N",
                     help="upscale the cut frames with realesrgan-ncnn-vulkan (anime model, 4x) and store them at N x")
     args = ap.parse_args()
     order = args.order.split(",")
+    args.assets = args.assets or args.sheet.resolve().parent
     assert set(order) <= set(ALL_STATES), "unknown state in --order"
 
     img = Image.open(args.sheet).convert("RGBA")
     w, h = img.size
     alpha = img.getchannel("A")
-    # Label pills touch the feet and share their dark colour, so they are found by their light
-    # purple outline: each pill gives a thin top and bottom edge line. Pair them, rebuild the
-    # stadium shape and remove exactly that area.
-    px = img.load()
-    edge = bytearray(1 if _outline(px[i % w, i // w]) else 0 for i in range(w * h))
-    lines = [c for c in components(edge, w, h)
-             if c["n"] >= 40 and 50 <= c["box"][2] - c["box"][0] <= 130 and c["box"][3] - c["box"][1] <= 25]
-    pills = []
-    for top in sorted(lines, key=lambda c: c["box"][1]):
-        for bot in lines:
-            dy = bot["box"][3] - top["box"][1]
-            ox = min(top["box"][2], bot["box"][2]) - max(top["box"][0], bot["box"][0])
-            if bot is not top and 20 <= dy <= 45 and ox > 40 and bot["box"][1] > top["box"][1] + 10:
-                if not any(top in pr or bot in pr for pr in pills):
-                    pills.append((top, bot))
-                break
-    if len(pills) != len(order):
-        sys.exit(f"found {len(pills)} labels, expected {len(order)}")
+    # find the label pills, rebuild their stadium shape and remove exactly that area
+    if args.label_color:
+        ref = tuple(int(v) for v in args.label_color.split(","))
+        boxes = find_fill_pills(img, ref)
+    else:
+        boxes = find_outline_pills(img)
+    if len(boxes) != len(order):
+        hint = "" if args.label_color else " (labels without a light purple outline: try --label-color R,G,B)"
+        sys.exit(f"found {len(boxes)} labels, expected {len(order)}{hint}")
     pill_img = Image.new("L", (w, h), 0)
     draw = ImageDraw.Draw(pill_img)
     labels = []
-    for top, bot in pills:
-        x0 = min(top["box"][0], bot["box"][0])
-        x1 = max(top["box"][2], bot["box"][2])
-        y0, y1 = top["box"][1], bot["box"][3]
+    for x0, y0, x1, y1 in boxes:
         r = (y1 - y0) / 2 + PILL_MARGIN
-        draw.rounded_rectangle((x0 - r, y0 - PILL_MARGIN, x1 + r, y1 + PILL_MARGIN), radius=r, fill=255)
-        labels.append({"box": (int(x0 - r), y0, int(x1 + r), y1)})
+        draw.rounded_rectangle((x0 - PILL_MARGIN, y0 - PILL_MARGIN, x1 + PILL_MARGIN, y1 + PILL_MARGIN),
+                               radius=r, fill=255)
+        labels.append({"box": (int(x0), int(y0), int(x1), int(y1))})
     alpha = Image.composite(Image.new("L", (w, h), 0), alpha, pill_img)
     img.putalpha(alpha)
 
     mask = bytearray(1 if a >= SOLID else 0 for a in alpha.get_flattened_data())
     parts = [c for c in components(mask, w, h) if c["n"] >= MIN_PIXELS]
-    if len(labels) != len(order):
-        sys.exit(f"found {len(labels)} labels, expected {len(order)}")
 
     # labels in reading order: group into rows by y, then sort by x
     labels.sort(key=lambda c: c["box"][1])

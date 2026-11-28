@@ -1,4 +1,4 @@
-# Animation settings per state. Frames: assets/<state>/*.png, sorted by file name.
+# Animation settings per state. Frames: <state>/*.png next to this file, sorted by file name.
 # fps  : frames per second
 # loop : true = repeat, false = play once and stay on the last frame
 # hold : (non-looping only) seconds to stay on the last frame before returning to idle

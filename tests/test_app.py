@@ -12,13 +12,14 @@ from gentoo_chan.states import State
 from gentoo_chan.toolparse import ToolCall
 from test_agent import D, FakeClient
 
-SPRITES = load_sprites(PACKAGE_ROOT / "assets")
+SPRITES = load_sprites(PACKAGE_ROOT / "assets" / "characters" / "gentoo-chan")
 
 
-def make_app(proj, script=()):
+def make_app(proj, script=(), character=None):
     cfg = Config()
     cfg.ui.min_hold = 0.05
-    app = GentooChan(cfg, SPRITES, "halfcell", (10, 20), proj)
+    sprites = load_sprites(character.assets) if character else SPRITES
+    app = GentooChan(cfg, sprites, "halfcell", (10, 20), proj, character)
     fake = FakeClient(script)
 
     async def prepare():
@@ -150,3 +151,16 @@ async def test_context_full_message(tmp_path):
         roles = [m["role"] for m in app.agent.messages]
     assert any("Kontext voll (34424 von 32768 Tokens)" in n and "/compact" in n for n in notices)
     assert roles == ["system"]  # the failed question is not left in the history
+
+
+async def test_character_name_in_header_and_prompt(tmp_path):
+    from gentoo_chan.characters import load_character
+
+    app = make_app(tmp_path, character=load_character("windows-chan"))
+    assert app.agent.messages[0]["content"].startswith("You are windows-chan,")
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert app.title == "windows-chan"
+        assert str(app.header.text.render()).startswith("windows-chan")
+        assert app.query_one("#prompt").placeholder.startswith("Frag windows-chan")
+        assert app.figure is not None and app.figure.display

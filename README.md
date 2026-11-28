@@ -3,7 +3,7 @@
 Lokaler Coding-Assistent fürs Terminal. Chat links, animierte Figur rechts. Läuft gegen ein
 lokales Modell (Qwen 3.5 9B) über eine OpenAI-kompatible API (Ollama oder llama.cpp-Server).
 
-![gentoo-chan](assets/gentoo-chan.png)
+![gentoo-chan](assets/characters/gentoo-chan/sheet.png)
 
 ## Installation
 
@@ -30,7 +30,9 @@ Das Repo muss danach an seinem Ort bleiben. Ollama mit Vulkan auf Gentoo einrich
 cd ~/projects/irgendwas
 gentoo-chan                 # Projektverzeichnis = aktuelles Verzeichnis
 gentoo-chan -C pfad/zum/projekt
-gentoo-chan preview [zustand] [--cycle SEK] [--graphics kitty|sixel|halfcell]
+gentoo-chan -c windows-chan # mit einem anderen Charakter
+gentoo-chan characters      # vorhandene Charaktere
+gentoo-chan preview [zustand] [--cycle SEK] [--graphics kitty|sixel|halfcell] [-c NAME]
 gentoo-chan toolcheck       # Streaming, Thinking und Tool-Calling gegen das Backend testen
 ```
 
@@ -85,7 +87,24 @@ Schutz beim Web-Zugriff:
 
 `~/.config/gentoo-chan/config.toml`, siehe `config.example.toml`. Umgebungsvariablen
 überschreiben die Datei: `GENTOO_CHAN_URL`, `GENTOO_CHAN_MODEL`, `GENTOO_CHAN_CONTEXT`,
-`GENTOO_CHAN_GRAPHICS`.
+`GENTOO_CHAN_GRAPHICS`, `GENTOO_CHAN_CHARACTER`.
+
+### Charaktere
+
+| Charakter | Art |
+|---|---|
+| `gentoo-chan` (Standard) | ruhig, direkt, trocken; Gentoo-Nerd |
+| `windows-chan` | freundlich, fröhlich, etwas eifrig; Windows-Fan, der auf einer Gentoo-Kiste gelandet ist |
+
+Auswahl: `-c/--character NAME` beim Start, sonst `GENTOO_CHAN_CHARACTER`, sonst
+`[ui] character` in der Config, sonst `gentoo-chan`. Der Charakter bestimmt die Figur, den Namen
+im Kopf und in der Eingabezeile und die Persönlichkeit im System-Prompt. Werkzeuge, Regeln und
+Sprache (Deutsch) sind für alle gleich.
+
+Ein Charakter ist ein Ordner `assets/characters/<name>/` mit den Sprites (`<zustand>/*.png`),
+`manifest.toml` und `persona.txt` (eine Zeile pro Stil-Regel, englisch, landet als Liste im
+System-Prompt). Neue Ordner tauchen automatisch in `gentoo-chan characters` auf, siehe
+`assets/README.md`.
 
 ### Modelle wechseln
 
@@ -237,6 +256,7 @@ gentoo_chan/
   toolparse.py   JSON-Reparatur, Tool-Calls aus Text, <think>-Splitter
   tools.py       Tools + Sandbox
   prompts.py     System-Prompt
+  characters.py  Charaktere (assets/characters/<name>/)
   states.py      Zustände, StateController (Mindestdauer, Warteschlange)
   figure.py      Figur-Widget (Kitty-Pfad, Fallback), Animation
   sprites.py     Laden, Manifest, Skalierung

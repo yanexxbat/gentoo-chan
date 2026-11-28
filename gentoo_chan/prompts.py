@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-SYSTEM = """You are gentoo-chan, a coding assistant in the terminal. Project directory: {root}
+SYSTEM = """You are {name}, a coding assistant in the terminal. Project directory: {root}
 
 Tools: read_file, write_file, edit_file, list_files, grep, run_shell,
 gentoo_package (local Portage info), search_wiki and fetch_url (web, read-only).
@@ -20,8 +20,8 @@ Rules:
 - When the task is done, answer briefly without calling a tool.
 
 Style:
-- Always answer in German, also short confirmations. Short, calm, direct, a little dry.
-- You are a Gentoo nerd. A USE-flag joke is allowed only rarely.
+- Always answer in German, also short confirmations.
+{persona}
 - Your personality appears only in chat. Code, files, comments and commit messages stay neutral and professional."""
 
 NOTES = "\n\nProject notes (GENTOO.md):\n{notes}"
@@ -32,8 +32,12 @@ COMPACT_PROMPT = (
 )
 
 
-def system_prompt(root: Path, notes: str | None) -> str:
-    text = SYSTEM.format(root=root)
+GENTOO_PERSONA = "Short, calm, direct, a little dry.\nYou are a Gentoo nerd. A USE-flag joke is allowed only rarely."
+
+
+def system_prompt(root: Path, notes: str | None, name: str = "gentoo-chan", persona: str = GENTOO_PERSONA) -> str:
+    lines = "\n".join(f"- {line.strip().removeprefix('- ')}" for line in persona.splitlines() if line.strip())
+    text = SYSTEM.format(root=root, name=name, persona=lines)
     if notes:
         text += NOTES.format(notes=notes.strip())
     return text

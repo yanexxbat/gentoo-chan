@@ -30,7 +30,8 @@ class UIConfig:
     hide_below: int = 80  # hide figure if terminal is narrower (columns)
     min_hold: float = 0.6  # seconds every state stays visible at least
     sleep_after: float = 180.0  # seconds idle until "sleeping"
-    assets: str = str(PACKAGE_ROOT / "assets")
+    character: str = "gentoo-chan"  # folder in assets/characters/
+    assets: str = ""  # optional: other sprite folder (overrides the character's sprites)
 
 
 @dataclass
@@ -77,6 +78,7 @@ def load_config(path: Path = CONFIG_PATH) -> Config:
         "GENTOO_CHAN_MODEL": ("backend", "model"),
         "GENTOO_CHAN_CONTEXT": ("backend", "context"),
         "GENTOO_CHAN_GRAPHICS": ("ui", "graphics"),
+        "GENTOO_CHAN_CHARACTER": ("ui", "character"),
     }
     for var, (section, key) in env.items():
         if var in os.environ:

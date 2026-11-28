@@ -9,7 +9,7 @@ from typing import Awaitable, Callable
 
 from .debug import debug_log
 from .backend import ChatClient, Done, TextDelta, ThinkDelta
-from .prompts import COMPACT_PROMPT, system_prompt
+from .prompts import COMPACT_PROMPT, GENTOO_PERSONA, system_prompt
 from .toolparse import ToolCall
 from .guard import LoopGuard
 from .tools import Rejected, ToolError, Tools
@@ -93,8 +93,10 @@ def _assistant_message(done: Done) -> dict:
 
 
 class Agent:
-    def __init__(self, client: ChatClient, tools: Tools, root: Path) -> None:
+    def __init__(self, client: ChatClient, tools: Tools, root: Path, name: str = "gentoo-chan",
+                 persona: str = GENTOO_PERSONA) -> None:
         self.client = client
+        self.name, self.persona = name, persona
         self.tools = tools
         self.root = root
         self.project_notes = self._read_notes()
@@ -111,7 +113,7 @@ class Agent:
         return None
 
     def clear(self) -> None:
-        self.messages = [{"role": "system", "content": system_prompt(self.root, self.project_notes)}]
+        self.messages = [{"role": "system", "content": system_prompt(self.root, self.project_notes, self.name, self.persona)}]
         self.last_usage = {}
 
     async def run(self, user_text: str, emit: Callable[[AgentEvent], Awaitable[None]]) -> None:
